@@ -1,0 +1,54 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+
+# Visual Studio
+.vs/
+*.user
+*.rsuser
+*.suo
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.VC.opendb
+*.cache
+
+# Visual Studio Code
+.vscode/
+
+# Copilot & Claude
+.copilot/
+.claude/
+
+# Rider / ReSharper
+_ReSharper*/
+*.DotSettings.user
+
+# .NET publish artifacts
+**/publish/
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+!**/packages/build/
+
+# Logs
+*.log
+TestResults/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+.temp/
+*.tmp
+*.temp
+~$*
