@@ -15,10 +15,14 @@ internal sealed class UserSettings
     public bool ImageFitToOverlay { get; set; } = false;
     public MediaColor PatternColor { get; set; } = MediaColor.FromRgb(17, 24, 39);
     public MediaColor SolidColor { get; set; } = MediaColor.FromRgb(0, 0, 0);
-    public double LastWidth { get; set; } = 800;
-    public double LastHeight { get; set; } = 600;
-    public double LastLeft { get; set; } = 120;
-    public double LastTop { get; set; } = 120;
+
+    // 가리개 위치/크기는 "어느 모니터의 어느 위치에" 라는 모니터 상대 좌표로 저장.
+    // 주모니터가 바뀌어도 같은 물리 픽셀 위치가 유지된다.
+    public string LastMonitorDeviceName { get; set; } = string.Empty;
+    public int LastMonitorOffsetX { get; set; } = 0;
+    public int LastMonitorOffsetY { get; set; } = 0;
+    public int LastPhysicalWidth { get; set; } = 0;
+    public int LastPhysicalHeight { get; set; } = 0;
 }
 
 internal static class UserSettingsStore
@@ -44,10 +48,11 @@ internal static class UserSettingsStore
         settings.ImageFitToOverlay = ReadBool(key, nameof(UserSettings.ImageFitToOverlay), settings.ImageFitToOverlay);
         settings.PatternColor = ReadColor(key, nameof(UserSettings.PatternColor), settings.PatternColor);
         settings.SolidColor = ReadColor(key, nameof(UserSettings.SolidColor), settings.SolidColor);
-        settings.LastWidth = ReadDouble(key, nameof(UserSettings.LastWidth), settings.LastWidth, 120, 10000);
-        settings.LastHeight = ReadDouble(key, nameof(UserSettings.LastHeight), settings.LastHeight, 120, 10000);
-        settings.LastLeft = ReadDouble(key, nameof(UserSettings.LastLeft), settings.LastLeft, -10000, 10000);
-        settings.LastTop = ReadDouble(key, nameof(UserSettings.LastTop), settings.LastTop, -10000, 10000);
+        settings.LastMonitorDeviceName = ReadString(key, nameof(UserSettings.LastMonitorDeviceName), settings.LastMonitorDeviceName);
+        settings.LastMonitorOffsetX = ReadInt(key, nameof(UserSettings.LastMonitorOffsetX), settings.LastMonitorOffsetX, -100000, 100000);
+        settings.LastMonitorOffsetY = ReadInt(key, nameof(UserSettings.LastMonitorOffsetY), settings.LastMonitorOffsetY, -100000, 100000);
+        settings.LastPhysicalWidth = ReadInt(key, nameof(UserSettings.LastPhysicalWidth), settings.LastPhysicalWidth, 0, 100000);
+        settings.LastPhysicalHeight = ReadInt(key, nameof(UserSettings.LastPhysicalHeight), settings.LastPhysicalHeight, 0, 100000);
 
         return settings;
     }
@@ -64,10 +69,34 @@ internal static class UserSettingsStore
         key?.SetValue(nameof(UserSettings.ImageFitToOverlay), settings.ImageFitToOverlay ? 1 : 0, RegistryValueKind.DWord);
         key?.SetValue(nameof(UserSettings.PatternColor), ColorToHex(settings.PatternColor), RegistryValueKind.String);
         key?.SetValue(nameof(UserSettings.SolidColor), ColorToHex(settings.SolidColor), RegistryValueKind.String);
-        key?.SetValue(nameof(UserSettings.LastWidth), settings.LastWidth.ToString(System.Globalization.CultureInfo.InvariantCulture), RegistryValueKind.String);
-        key?.SetValue(nameof(UserSettings.LastHeight), settings.LastHeight.ToString(System.Globalization.CultureInfo.InvariantCulture), RegistryValueKind.String);
-        key?.SetValue(nameof(UserSettings.LastLeft), settings.LastLeft.ToString(System.Globalization.CultureInfo.InvariantCulture), RegistryValueKind.String);
-        key?.SetValue(nameof(UserSettings.LastTop), settings.LastTop.ToString(System.Globalization.CultureInfo.InvariantCulture), RegistryValueKind.String);
+        key?.SetValue(nameof(UserSettings.LastMonitorDeviceName), settings.LastMonitorDeviceName ?? string.Empty, RegistryValueKind.String);
+        key?.SetValue(nameof(UserSettings.LastMonitorOffsetX), settings.LastMonitorOffsetX, RegistryValueKind.DWord);
+        key?.SetValue(nameof(UserSettings.LastMonitorOffsetY), settings.LastMonitorOffsetY, RegistryValueKind.DWord);
+        key?.SetValue(nameof(UserSettings.LastPhysicalWidth), settings.LastPhysicalWidth, RegistryValueKind.DWord);
+        key?.SetValue(nameof(UserSettings.LastPhysicalHeight), settings.LastPhysicalHeight, RegistryValueKind.DWord);
+    }
+
+    public static void ClearOverlayPosition()
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RegistryPath);
+        if (key is null) return;
+
+        DeleteIfExists(key, nameof(UserSettings.LastMonitorDeviceName));
+        DeleteIfExists(key, nameof(UserSettings.LastMonitorOffsetX));
+        DeleteIfExists(key, nameof(UserSettings.LastMonitorOffsetY));
+        DeleteIfExists(key, nameof(UserSettings.LastPhysicalWidth));
+        DeleteIfExists(key, nameof(UserSettings.LastPhysicalHeight));
+
+        // 이전 버전의 절대 좌표 필드도 같이 정리 (있는 경우)
+        DeleteIfExists(key, "LastLeft");
+        DeleteIfExists(key, "LastTop");
+        DeleteIfExists(key, "LastWidth");
+        DeleteIfExists(key, "LastHeight");
+    }
+
+    private static void DeleteIfExists(RegistryKey key, string name)
+    {
+        try { key.DeleteValue(name); } catch { }
     }
 
     private static int ReadInt(RegistryKey key, string name, int fallback, int min, int max)
@@ -79,17 +108,6 @@ internal static class UserSettingsStore
         }
 
         return int.Clamp(value, min, max);
-    }
-
-    private static double ReadDouble(RegistryKey key, string name, double fallback, double min, double max)
-    {
-        var raw = key.GetValue(name)?.ToString();
-        if (!double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value))
-        {
-            return fallback;
-        }
-
-        return Math.Clamp(value, min, max);
     }
 
     private static string ReadString(RegistryKey key, string name, string fallback)

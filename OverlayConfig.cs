@@ -33,3 +33,5 @@ public sealed class OverlayConfig
     public double Height { get; init; } = 600;
     public bool IsLocked { get; init; }
 }
+
+public sealed record OverlayAnchor(string DeviceName, int OffsetX, int OffsetY, int PhysicalWidth, int PhysicalHeight);

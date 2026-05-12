@@ -81,6 +81,7 @@ public partial class MainWindow : Window
         var menu = new WinForms.ContextMenuStrip();
         menu.Items.Add("설정창 열기", null, (_, _) => RestoreMainWindow());
         menu.Items.Add("가리개 표시/숨기기", null, (_, _) => ToggleOverlayVisibility());
+        menu.Items.Add("가리개 위치 초기화", null, (_, _) => ResetOverlayPosition());
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("종료", null, (_, _) => ExitApplication());
 
@@ -141,27 +142,10 @@ public partial class MainWindow : Window
         }
 
         EnsureOverlayWindow();
-        if (_overlayWindow!.IsVisible)
-        {
-            config = new OverlayConfig
-            {
-                Mode = config.Mode,
-                Pattern = config.Pattern,
-                PatternColor = config.PatternColor,
-                SolidColor = config.SolidColor,
-                ImagePath = config.ImagePath,
-                OverlayOpacity = config.OverlayOpacity,
-                HoverOpacity = config.HoverOpacity,
-                PatternSpacing = config.PatternSpacing,
-                ImageFitToOverlay = config.ImageFitToOverlay,
-                Width = _overlayWindow.Width,
-                Height = _overlayWindow.Height,
-                IsLocked = config.IsLocked
-            };
-        }
-
-        _overlayWindow.ApplyConfig(config, centerIfFirstShow: false, restoreBounds: GetSavedOverlayBounds());
+        var anchor = GetSavedOverlayAnchor();
+        _overlayWindow!.ApplyConfig(config);
         _overlayWindow.Show();
+        _overlayWindow.ApplyAnchorOrCenter(anchor, fallbackWidthDip: config.Width, fallbackHeightDip: config.Height, centerIfNoAnchor: anchor is null);
     }
 
     private void EnsureOverlayWindow()
@@ -178,27 +162,38 @@ public partial class MainWindow : Window
             _isOverlayLocked = false;
             UpdateCreateOverlayButtonText();
         };
-        _overlayWindow.BoundsChanged += OverlayWindow_OnBoundsChanged;
+        _overlayWindow.AnchorChanged += OverlayWindow_OnAnchorChanged;
         UpdateCreateOverlayButtonText();
     }
 
-    private Rect? GetSavedOverlayBounds()
+    private OverlayAnchor? GetSavedOverlayAnchor()
     {
-        if (_settings.LastWidth < 120 || _settings.LastHeight < 120)
-        {
-            return null;
-        }
+        if (string.IsNullOrEmpty(_settings.LastMonitorDeviceName)) return null;
+        if (_settings.LastPhysicalWidth < 120 || _settings.LastPhysicalHeight < 120) return null;
 
-        return new Rect(_settings.LastLeft, _settings.LastTop, _settings.LastWidth, _settings.LastHeight);
+        return new OverlayAnchor(
+            _settings.LastMonitorDeviceName,
+            _settings.LastMonitorOffsetX,
+            _settings.LastMonitorOffsetY,
+            _settings.LastPhysicalWidth,
+            _settings.LastPhysicalHeight);
     }
 
-    private void OverlayWindow_OnBoundsChanged(object? sender, Rect bounds)
+    private void OverlayWindow_OnAnchorChanged(object? sender, OverlayAnchor anchor)
     {
-        _settings.LastLeft = bounds.Left;
-        _settings.LastTop = bounds.Top;
-        _settings.LastWidth = bounds.Width;
-        _settings.LastHeight = bounds.Height;
+        _settings.LastMonitorDeviceName = anchor.DeviceName;
+        _settings.LastMonitorOffsetX = anchor.OffsetX;
+        _settings.LastMonitorOffsetY = anchor.OffsetY;
+        _settings.LastPhysicalWidth = anchor.PhysicalWidth;
+        _settings.LastPhysicalHeight = anchor.PhysicalHeight;
         UserSettingsStore.Save(_settings);
+    }
+
+    private void ResetOverlayPosition()
+    {
+        UserSettingsStore.ClearOverlayPosition();
+        _settings = UserSettingsStore.Load();
+        _overlayWindow?.ResetToPrimaryCenter();
     }
 
     private void UpdateModePanels()
@@ -308,9 +303,15 @@ public partial class MainWindow : Window
         }
 
         EnsureOverlayWindow();
-        var restoreBounds = !_overlayWindow!.IsVisible ? GetSavedOverlayBounds() : null;
-        _overlayWindow.ApplyConfig(config, centerIfFirstShow: !_overlayWindow.IsVisible, restoreBounds: restoreBounds);
-        _overlayWindow.Show();
+        var wasVisible = _overlayWindow!.IsVisible;
+        var anchor = !wasVisible ? GetSavedOverlayAnchor() : null;
+
+        _overlayWindow.ApplyConfig(config);
+        if (!wasVisible)
+        {
+            _overlayWindow.Show();
+            _overlayWindow.ApplyAnchorOrCenter(anchor, fallbackWidthDip: config.Width, fallbackHeightDip: config.Height, centerIfNoAnchor: anchor is null);
+        }
 
         SaveCurrentSettings();
         UpdateCreateOverlayButtonText();
@@ -361,13 +362,7 @@ public partial class MainWindow : Window
         _settings.PatternColor = _patternColor;
         _settings.SolidColor = _solidColor;
 
-        if (_overlayWindow is not null)
-        {
-            _settings.LastWidth = _overlayWindow.Width;
-            _settings.LastHeight = _overlayWindow.Height;
-            _settings.LastLeft = _overlayWindow.Left;
-            _settings.LastTop = _overlayWindow.Top;
-        }
+        // 가리개 위치/크기는 OverlayWindow.AnchorChanged 핸들러에서 별도로 저장한다.
 
         UserSettingsStore.Save(_settings);
     }
@@ -560,6 +555,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        _overlayWindow.ApplyConfig(config, centerIfFirstShow: false, restoreBounds: null);
+        _overlayWindow.ApplyConfig(config);
     }
 }

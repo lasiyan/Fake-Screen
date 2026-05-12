@@ -6,9 +6,11 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using MediaBrush = System.Windows.Media.Brush;
 using MediaColor = System.Windows.Media.Color;
 using System.Windows.Input;
+using WinForms = System.Windows.Forms;
 
 namespace FakeScreen;
 
@@ -21,8 +23,9 @@ public partial class OverlayWindow : Window
     private double _baseOpacity = 0.8;
     private double _hoverOpacity = 0.06;
     private bool _isHoverFaded;
+    private OverlayAnchor? _anchor;
 
-    public event EventHandler<Rect>? BoundsChanged;
+    public event EventHandler<OverlayAnchor>? AnchorChanged;
 
     private void MoveHandle_OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -41,6 +44,10 @@ public partial class OverlayWindow : Window
         _hoverTimer.Tick += HoverTimer_OnTick;
         _hoverTimer.Start();
         Loaded += (_, _) => Focus();
+
+        // 디스플레이 구성(주모니터 변경, 해상도 변경 등)이 바뀌면 저장된 모니터 기준으로 재배치
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        Closed += (_, _) => SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
     }
 
     private void OverlayWindow_OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -102,43 +109,123 @@ public partial class OverlayWindow : Window
         if (handled)
         {
             e.Handled = true;
-            RaiseBoundsChanged();
+            UpdateAnchorFromCurrentBounds();
         }
     }
 
-    public void ApplyConfig(OverlayConfig config, bool centerIfFirstShow, Rect? restoreBounds)
+    public void ApplyConfig(OverlayConfig config)
     {
-        var usedRestoreBounds = false;
-        if (restoreBounds is { Width: > 120, Height: > 120 })
-        {
-            Left = restoreBounds.Value.Left;
-            Top = restoreBounds.Value.Top;
-            Width = restoreBounds.Value.Width;
-            Height = restoreBounds.Value.Height;
-            usedRestoreBounds = true;
-        }
-        else
-        {
-            Width = config.Width;
-            Height = config.Height;
-        }
-
         Topmost = config.IsLocked;
-
         _baseOpacity = config.OverlayOpacity;
         _hoverOpacity = Math.Clamp(config.HoverOpacity, 0d, 1d);
         OverlaySurface.Opacity = config.OverlayOpacity;
         OverlaySurface.Background = CreateBrush(config);
 
-        if (centerIfFirstShow && !usedRestoreBounds)
+        UpdateInteractionMode(config.IsLocked);
+        EnsureTopmost();
+    }
+
+    public void ApplyAnchorOrCenter(OverlayAnchor? anchor, double fallbackWidthDip, double fallbackHeightDip, bool centerIfNoAnchor)
+    {
+        if (anchor is not null)
+        {
+            PositionToAnchor(anchor);
+            return;
+        }
+
+        Width = fallbackWidthDip;
+        Height = fallbackHeightDip;
+        if (centerIfNoAnchor)
         {
             Left = Math.Max(0, (SystemParameters.PrimaryScreenWidth - Width) / 2);
             Top = Math.Max(0, (SystemParameters.PrimaryScreenHeight - Height) / 2);
         }
+        UpdateAnchorFromCurrentBounds();
+    }
 
-        UpdateInteractionMode(config.IsLocked);
-        EnsureTopmost();
-        RaiseBoundsChanged();
+    public void ResetToPrimaryCenter()
+    {
+        if (_windowHandle == IntPtr.Zero) return;
+
+        var primary = WinForms.Screen.PrimaryScreen;
+        if (primary is null) return;
+
+        const int defaultPhysW = 800;
+        const int defaultPhysH = 600;
+        var w = Math.Min(primary.WorkingArea.Width, defaultPhysW);
+        var h = Math.Min(primary.WorkingArea.Height, defaultPhysH);
+        var x = primary.WorkingArea.X + Math.Max(0, (primary.WorkingArea.Width - w) / 2);
+        var y = primary.WorkingArea.Y + Math.Max(0, (primary.WorkingArea.Height - h) / 2);
+
+        SetWindowPos(_windowHandle, IntPtr.Zero, x, y, w, h, SwpNoZOrder | SwpNoActivate);
+        UpdateAnchorFromCurrentBounds();
+    }
+
+    private void PositionToAnchor(OverlayAnchor anchor)
+    {
+        if (_windowHandle == IntPtr.Zero) return;
+
+        var screen = ResolveScreen(anchor.DeviceName);
+        var sameMonitor = string.Equals(screen.DeviceName, anchor.DeviceName, StringComparison.OrdinalIgnoreCase);
+        var w = Math.Max(120, anchor.PhysicalWidth);
+        var h = Math.Max(120, anchor.PhysicalHeight);
+
+        int x, y;
+        if (sameMonitor)
+        {
+            x = screen.WorkingArea.X + anchor.OffsetX;
+            y = screen.WorkingArea.Y + anchor.OffsetY;
+        }
+        else
+        {
+            // 저장된 모니터가 사라졌으면 주모니터 작업영역 중앙으로 폴백
+            x = screen.WorkingArea.X + Math.Max(0, (screen.WorkingArea.Width - w) / 2);
+            y = screen.WorkingArea.Y + Math.Max(0, (screen.WorkingArea.Height - h) / 2);
+        }
+
+        SetWindowPos(_windowHandle, IntPtr.Zero, x, y, w, h, SwpNoZOrder | SwpNoActivate);
+        UpdateAnchorFromCurrentBounds();
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        // 디스플레이 변경 직후 OS의 정리 동작이 끝난 뒤에 다시 anchor 위치로 복원.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_anchor is null) return;
+            PositionToAnchor(_anchor);
+        }), DispatcherPriority.Background);
+    }
+
+    private void UpdateAnchorFromCurrentBounds()
+    {
+        if (_windowHandle == IntPtr.Zero) return;
+        if (!GetWindowRect(_windowHandle, out var rect)) return;
+
+        var screen = WinForms.Screen.FromHandle(_windowHandle);
+        var newAnchor = new OverlayAnchor(
+            DeviceName: screen.DeviceName,
+            OffsetX: rect.Left - screen.WorkingArea.X,
+            OffsetY: rect.Top - screen.WorkingArea.Y,
+            PhysicalWidth: rect.Right - rect.Left,
+            PhysicalHeight: rect.Bottom - rect.Top);
+
+        if (newAnchor.Equals(_anchor)) return;
+        _anchor = newAnchor;
+        AnchorChanged?.Invoke(this, newAnchor);
+    }
+
+    private static WinForms.Screen ResolveScreen(string deviceName)
+    {
+        if (!string.IsNullOrEmpty(deviceName))
+        {
+            foreach (var s in WinForms.Screen.AllScreens)
+            {
+                if (string.Equals(s.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                    return s;
+            }
+        }
+        return WinForms.Screen.PrimaryScreen ?? WinForms.Screen.AllScreens[0];
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -391,6 +478,14 @@ public partial class OverlayWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == WmExitSizeMove)
+        {
+            // 사용자가 드래그/리사이즈를 마친 시점에만 anchor를 갱신.
+            // (디스플레이 변경 중간 상태에서 잘못 캡처되는 걸 막기 위해 OnLocationChanged에서는 캡처하지 않음)
+            UpdateAnchorFromCurrentBounds();
+            return IntPtr.Zero;
+        }
+
         if (msg == WmMouseActivate)
         {
             handled = true;
@@ -484,28 +579,6 @@ public partial class OverlayWindow : Window
         return unchecked((short)(((long)lParam >> 16) & 0xFFFF));
     }
 
-    protected override void OnLocationChanged(EventArgs e)
-    {
-        base.OnLocationChanged(e);
-        RaiseBoundsChanged();
-    }
-
-    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
-    {
-        base.OnRenderSizeChanged(sizeInfo);
-        RaiseBoundsChanged();
-    }
-
-    private void RaiseBoundsChanged()
-    {
-        if (!IsLoaded)
-        {
-            return;
-        }
-
-        BoundsChanged?.Invoke(this, new Rect(Left, Top, Width, Height));
-    }
-
     private const int GwlExStyle = -20;
     private const long WsExTransparent = 0x20L;
     private const long WsExToolWindow = 0x80L;
@@ -513,6 +586,7 @@ public partial class OverlayWindow : Window
     private const long WsExAppWindow = 0x00040000L;
     private const int WmNchittest = 0x0084;
     private const int WmMouseActivate = 0x0021;
+    private const int WmExitSizeMove = 0x0232;
     private const int MaActivate = 1;
     private const int MaNoActivate = 3;
     private const int HtClient = 1;
